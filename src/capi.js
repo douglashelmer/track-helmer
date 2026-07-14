@@ -3,10 +3,31 @@
 import crypto from "node:crypto";
 
 const API_VERSION = "v25.0";
-const PIXEL_ID = process.env.META_PIXEL_ID;
-const TOKEN = process.env.META_CAPI_TOKEN;
-const TEST_CODE = process.env.META_TEST_EVENT_CODE || null;
-const ENABLED = process.env.CAPI_ENABLED === "true";
+const TEST_CODE = process.env.META_TEST_EVENT_CODE || null; // for Test Events tab
+
+// One pixel/token pair per market — kept isolated so turning CAPI on for the
+// USD offer can't accidentally start double-firing the BRL pixel (which may
+// still be cutting over from Stape, see .env.example).
+const PIXELS = {
+  br: {
+    id: process.env.META_PIXEL_ID,
+    token: process.env.META_CAPI_TOKEN,
+    enabled: process.env.CAPI_ENABLED === "true",
+  },
+  usd: {
+    id: process.env.META_PIXEL_ID_USD,
+    token: process.env.META_CAPI_TOKEN_USD,
+    enabled: process.env.CAPI_ENABLED_USD === "true",
+  },
+};
+
+const TZ = "America/Sao_Paulo";
+const partsOf = (date) =>
+  Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: TZ, weekday: "long", month: "long", day: "numeric", hour: "2-digit", hour12: false,
+    }).formatToParts(date).map((p) => [p.type, p.value])
+  );
 
 const sha256 = (v) =>
   v == null || v === ""
@@ -29,16 +50,27 @@ export function buildEvent(e) {
   };
   Object.keys(user_data).forEach((k) => user_data[k] === undefined && delete user_data[k]);
 
+  const eventDate = new Date(e.event_time || Date.now());
+  const p = partsOf(eventDate);
+  const hour = Number(p.hour);
+
   const custom_data = {};
   if (e.value != null) custom_data.value = Number(e.value);
   if (e.currency) custom_data.currency = e.currency;
   if (e.content_ids) custom_data.content_ids = e.content_ids;
   if (e.content_type) custom_data.content_type = e.content_type;
   if (e.order_id) custom_data.order_id = e.order_id;
+  if (e.page_title) custom_data.page_title = e.page_title;
+  // Dayparting breakdown (America/Sao_Paulo), mirrors what Events Manager shows
+  // under "custom parameters" for events that carry these.
+  custom_data.event_day = p.weekday;
+  custom_data.event_month = p.month;
+  custom_data.event_day_in_month = Number(p.day);
+  custom_data.event_time_interval = `${hour}-${(hour + 1) % 24}`;
 
   return {
     event_name: e.event_name,
-    event_time: Math.floor(new Date(e.event_time || Date.now()).getTime() / 1000),
+    event_time: Math.floor(eventDate.getTime() / 1000),
     event_id: e.event_id,
     action_source: "website",
     event_source_url: e.page_url || undefined,
@@ -47,15 +79,19 @@ export function buildEvent(e) {
   };
 }
 
+// Send one or more events (all from the same market/pixel). Returns { ok, status, body }.
 export async function sendEvents(events) {
-  if (!ENABLED) return { ok: true, skipped: true, reason: "CAPI_ENABLED=false" };
-  if (!PIXEL_ID || !TOKEN) return { ok: false, reason: "missing META_PIXEL_ID/META_CAPI_TOKEN" };
+  const market = events[0]?.market === "usd" ? "usd" : "br";
+  const pixel = PIXELS[market];
+
+  if (!pixel.enabled) return { ok: true, skipped: true, reason: `CAPI disabled for market=${market}` };
+  if (!pixel.id || !pixel.token) return { ok: false, reason: `missing pixel id/token for market=${market}` };
 
   const body = { data: events.map(buildEvent) };
   if (TEST_CODE) body.test_event_code = TEST_CODE;
 
   const res = await fetch(
-    `https://graph.facebook.com/${API_VERSION}/${PIXEL_ID}/events?access_token=${TOKEN}`,
+    `https://graph.facebook.com/${API_VERSION}/${pixel.id}/events?access_token=${pixel.token}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -66,4 +102,4 @@ export async function sendEvents(events) {
   return { ok: res.ok && !json.error, status: res.status, body: json };
 }
 
-export const capiEnabled = ENABLED;
+export const capiEnabled = (market = "br") => PIXELS[market]?.enabled || false;

@@ -17,6 +17,7 @@ const sha = (v) =>
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// Auto-migrate on boot (idempotent — schema uses CREATE TABLE IF NOT EXISTS).
 try {
   await pool.query(readFileSync(join(__dirname, "..", "schema.sql"), "utf8"));
   console.log("✓ schema ok");
@@ -34,7 +35,7 @@ const clientIp = (req) =>
     req.ip ||
     "").trim();
 
-app.get("/health", async () => ({ ok: true, capi: capiEnabled }));
+app.get("/health", async () => ({ ok: true, capi: { br: capiEnabled("br"), usd: capiEnabled("usd") } }));
 
 app.post("/collect", async (req, reply) => {
   const b = req.body || {};
@@ -68,21 +69,24 @@ app.post("/collect", async (req, reply) => {
     value: b.value ?? null,
     currency: b.currency || "BRL",
     content_ids: b.content_ids ? JSON.stringify(b.content_ids) : null,
+    market: b.market || "br",
+    page_title: b.page_title || null,
   };
   if (!row.event_id || !row.event_name) return reply.code(400).send({ error: "event_id+event_name required" });
 
   await q(
     `INSERT INTO events (event_id,event_name,event_time,visitor_id,session_id,fbp,fbc,fbclid,
        utm_source,utm_medium,utm_campaign,utm_content,utm_term,xcod,campaign_id,adset_id,ad_id,
-       page_url,referrer,ip,user_agent,country,city,state,value,currency,content_ids,raw)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+       page_url,referrer,ip,user_agent,country,city,state,value,currency,content_ids,market,page_title,raw)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
      ON CONFLICT (event_id,event_name) DO NOTHING`,
     [row.event_id,row.event_name,row.event_time,row.visitor_id,row.session_id,row.fbp,row.fbc,row.fbclid,
      row.utm_source,row.utm_medium,row.utm_campaign,row.utm_content,row.utm_term,row.xcod,row.campaign_id,row.adset_id,row.ad_id,
      row.page_url,row.referrer,row.ip,row.user_agent,row.country,row.city,row.state,row.value,row.currency,row.content_ids,
-     JSON.stringify(b)]
+     row.market,row.page_title,JSON.stringify(b)]
   );
 
+  // forward to Meta CAPI (no-op until CAPI_ENABLED for that market =true)
   const r = await sendEvents([{ ...row, content_ids: b.content_ids }]).catch((e) => ({ ok: false, body: String(e) }));
   if (!r.skipped) {
     await q(`UPDATE events SET capi_sent=$1,capi_status=$2,capi_response=$3 WHERE event_id=$4 AND event_name=$5`,
@@ -92,6 +96,7 @@ app.post("/collect", async (req, reply) => {
 });
 
 // ---- Greenn sale webhook → sales row + Purchase CAPI (dedup event_id) ---------
+// "name|id" or "name|id::junk::" → id
 const parseId = (v) => {
   if (!v) return null;
   const after = v.includes("|") ? v.split("|").pop() : v;
@@ -112,7 +117,7 @@ app.post("/webhook/greenn", async (req, reply) => {
 
   let p = req.body;
   if (Array.isArray(p)) p = p[0];
-  if (p && p.body) p = p.body;
+  if (p && p.body) p = p.body; // tolerate n8n-wrapped shape
   if (!p || !p.sale) return reply.code(400).send({ error: "no sale in payload" });
 
   const sale = p.sale;
@@ -120,9 +125,10 @@ app.post("/webhook/greenn", async (req, reply) => {
   const metas = Object.fromEntries((p.saleMetas || []).map((m) => [m.meta_key, m.meta_value]));
   const status = mapStatus(p.currentStatus || sale.status);
   const orderId = String(sale.id);
-  const eventId = "greenn-" + orderId;
+  const eventId = "greenn-" + orderId; // deterministic → dedup on retries
   const fbclid = metas.fbclid || null;
 
+  // Enrich from the original pixel session (matched by fbclid) → real fbp/visitor/ip/ua
   let m = {};
   if (fbclid) {
     const r = await q(
@@ -154,6 +160,7 @@ app.post("/webhook/greenn", async (req, reply) => {
      m.fbp || null, fbc, sale.paid_at || null, sale.fee ?? null, sale.seller_balance ?? null, JSON.stringify(p)]
   );
 
+  // Fire Purchase CAPI only for paid sales (no-op while CAPI_ENABLED=false)
   let capi = { skipped: true };
   if (status === "paid") {
     capi = await sendEvents([{
@@ -200,6 +207,7 @@ app.get("/admin/sync", async (req, reply) => {
   return reply.redirect(`/dashboard?key=${encodeURIComponent(req.query.key || "")}&preset=${preset}&group=${g}&status=${s}`);
 });
 
+// auto-sync ad spend every 6h
 setInterval(() => { syncSpend().catch(() => {}); }, 6 * 3600 * 1000);
 
 const port = Number(process.env.PORT || 8080);

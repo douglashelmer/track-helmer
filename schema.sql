@@ -97,3 +97,6 @@ CREATE TABLE IF NOT EXISTS ad_spend (
 -- Incremental columns (safe to re-run on an existing DB).
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS fee        NUMERIC(12,2);
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS net_value  NUMERIC(12,2);
+ALTER TABLE events ADD COLUMN IF NOT EXISTS market     TEXT DEFAULT 'br';  -- 'br' | 'usd' — selects which Meta pixel/token to use
+ALTER TABLE events ADD COLUMN IF NOT EXISTS page_title TEXT;
+ALTER TABLE sales  ADD COLUMN IF NOT EXISTS market     TEXT DEFAULT 'br';

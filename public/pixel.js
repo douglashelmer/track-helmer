@@ -2,9 +2,11 @@
    generates _fbp, derives fbc from fbclid, captures UTMs, sends events to /collect.
 */
 (function () {
-  var ENDPOINT = (document.currentScript && document.currentScript.src
-    ? document.currentScript.src.replace(/\/pixel\.js.*$/, "")
+  var THIS_SCRIPT = document.currentScript;
+  var ENDPOINT = (THIS_SCRIPT && THIS_SCRIPT.src
+    ? THIS_SCRIPT.src.replace(/\/pixel\.js.*$/, "")
     : "https://track.helmer.com.br") + "/collect";
+  var MARKET = (THIS_SCRIPT && THIS_SCRIPT.getAttribute("data-market")) || "br";
   var YEAR = 31536000;
 
   function cookie(name, value, maxAge) {
@@ -54,7 +56,8 @@
       visitor_id: visitorId,
       session_id: sessionId,
       fbp: fbp, fbc: fbc, fbclid: fbclid,
-      page_url: location.href, referrer: document.referrer
+      page_url: location.href, referrer: document.referrer,
+      page_title: document.title, market: MARKET
     }, attr, custom || {});
     try {
       navigator.sendBeacon
